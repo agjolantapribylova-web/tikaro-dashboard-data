@@ -25,6 +25,10 @@ jobs:
           SKLIK_TOKEN: ${{ secrets.SKLIK_TOKEN }}
           SKLIK_MONEY_DIVISOR: ${{ secrets.SKLIK_MONEY_DIVISOR }}
           SKLIK_VALUE_DIVISOR: ${{ secrets.SKLIK_VALUE_DIVISOR }}
+          META_TOKEN: ${{ secrets.META_TOKEN }}
+          META_AD_ACCOUNTS: ${{ secrets.META_AD_ACCOUNTS }}
+          GA4_CREDENTIALS: ${{ secrets.GA4_CREDENTIALS }}
+          GA4_PROPERTY_IDS: ${{ secrets.GA4_PROPERTY_IDS }}
           DATA_KEY: ${{ secrets.DATA_KEY }}
           FTP_HOST: ${{ secrets.FTP_HOST }}
           FTP_USER: ${{ secrets.FTP_USER }}
