@@ -5,6 +5,9 @@ on:
     - cron: "17 4 * * 1"        # každé pondělí ráno (4:17 UTC = 5:17 / 6:17 českého času)
   workflow_dispatch: {}          # tlačítko „Run workflow“ pro ruční spuštění
 
+permissions:
+  contents: write                # workflow smí uložit zašifrovaný soubor do repozitáře
+
 jobs:
   collect:
     runs-on: ubuntu-latest
@@ -15,23 +18,26 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
-      - name: Stáhnout data a nahrát na web
+      - name: Stáhnout data a zašifrovat
         env:
           SMARTEMAILING_USER: ${{ secrets.SMARTEMAILING_USER }}
           SMARTEMAILING_API_KEY: ${{ secrets.SMARTEMAILING_API_KEY }}
           SKLIK_TOKEN: ${{ secrets.SKLIK_TOKEN }}
           SKLIK_MONEY_DIVISOR: ${{ secrets.SKLIK_MONEY_DIVISOR }}
+          SKLIK_VALUE_DIVISOR: ${{ secrets.SKLIK_VALUE_DIVISOR }}
+          DATA_KEY: ${{ secrets.DATA_KEY }}
           FTP_HOST: ${{ secrets.FTP_HOST }}
           FTP_USER: ${{ secrets.FTP_USER }}
           FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
           FTP_DIR: ${{ secrets.FTP_DIR }}
           FTP_FILENAME: ${{ secrets.FTP_FILENAME }}
         run: python collect.py
-      - name: Uložit výsledek ke stažení (kontrola)
+      - name: Uložit zašifrovaná data do repozitáře
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: marketing-json
-          path: marketing.json
-          retention-days: 14
-          if-no-files-found: ignore
+        run: |
+          if [ -d data ]; then
+            git config user.name "dashboard-bot"
+            git config user.email "dashboard-bot@users.noreply.github.com"
+            git add data/*.enc.json
+            git diff --cached --quiet || (git commit -m "Data $(date -u +%Y-%m-%d)" && git push)
+          fi
