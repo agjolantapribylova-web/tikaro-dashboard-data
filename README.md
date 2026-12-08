@@ -1,44 +1,51 @@
 # Data pro dashboard Tikaro
 
-Jednou týdně (v pondělí ráno) stáhne marketingová data a nahraje je jako `marketing.json` přes FTP na web,
-odkud si je načte dashboard na tikaro.cz.
+Jednou týdně (v pondělí ráno) stáhne marketingová data, **zašifruje je** a uloží do tohoto repozitáře
+jako `data/marketing.enc.json`. Dashboard na tikaro.cz si soubor stáhne a rozšifruje klíčem,
+který zná jen šablona na Bizboxu. Bez klíče je soubor nečitelný, proto může být repozitář veřejný.
 
 | Zdroj | Stav | Co je potřeba |
 |---|---|---|
-| SmartEmailing | ✅ hotovo | `SMARTEMAILING_USER`, `SMARTEMAILING_API_KEY` |
-| Sklik | ✅ hotovo | `SKLIK_TOKEN` |
+| SmartEmailing | ✅ | `SMARTEMAILING_USER`, `SMARTEMAILING_API_KEY` |
+| Sklik | ✅ | `SKLIK_TOKEN` (API Drak) |
+| Šifrování | ✅ | `DATA_KEY` |
 | Meta Ads, GA4, Google Ads, Heureka | připravujeme | – |
-| Nahrání na web (FTP) | čeká na údaje od Bizboxu | `FTP_HOST`, `FTP_USER`, `FTP_PASSWORD`, `FTP_DIR`, `FTP_FILENAME` |
 
 Zdroj bez vyplněných údajů se přeskočí, nic se nerozbije.
 
 ## Přístupové údaje (Secrets)
 
 GitHub → tento repozitář → **Settings → Secrets and variables → Actions → New repository secret**.
-Název musí přesně odpovídat (velká písmena, podtržítka).
 
 | Název | Co do něj | Kde to najdu |
 |---|---|---|
 | `SMARTEMAILING_USER` | e-mail, kterým se přihlašuješ do SmartEmailingu | – |
 | `SMARTEMAILING_API_KEY` | API klíč | SmartEmailing → Nastavení účtu → API klíče |
-| `SKLIK_TOKEN` | API token | Sklik → Nastavení (vpravo nahoře u jména) → dole na stránce „API klíč“ |
-| `FTP_HOST` | adresa FTP serveru | od Bizboxu |
-| `FTP_USER` / `FTP_PASSWORD` | jméno a heslo k FTP | od Bizboxu |
-| `FTP_DIR` | složka na FTP, kam se soubor nahraje | od Bizboxu |
-| `FTP_FILENAME` | název souboru, ideálně náhodný, např. `m-7f3k9q2x8m.json` | vymysli si |
+| `SKLIK_TOKEN` | API token (API Drak) | Sklik → Nastavení → dole „API klíč“ |
+| `DATA_KEY` | dlouhé heslo (aspoň 30 znaků, náhodné) | vymysli si / vygeneruj ve správci hesel |
 
-Hodnoty secrets po uložení nikdo neuvidí (ani ty) - jdou jen přepsat.
+**Stejné `DATA_KEY` vlož do šablony dashboardu v Bizboxu** (`{%- set DATA_KEY = '...' -%}`).
+Když ho kdykoli změníš, změň ho na obou místech.
+
+## Adresa dat pro dashboard
+
+```
+https://raw.githubusercontent.com/<uživatel>/<repozitář>/main/data/marketing.enc.json
+```
+Tuto adresu dej do šablony do `DATA_URL`.
 
 ## Ruční spuštění a kontrola
 
 **Actions → Data pro dashboard → Run workflow.** Za 1–2 minuty:
-- zelená fajfka = vše prošlo; v detailu běhu je dole ke stažení `marketing-json` (kontrola, co se stáhlo),
-- červený křížek = klikni na běh a v logu je napsané, který zdroj selhal a proč.
+- zelená fajfka = vše prošlo, v repozitáři se objeví/aktualizuje `data/marketing.enc.json`,
+- červený křížek = klikni na běh, v logu je napsané, který zdroj selhal a proč.
 
-## Kontrola po prvním běhu
+## Poznámky k datům
 
-Porovnej v dashboardu (stránka Sklik) náklady za pár dní s tím, co ukazuje přímo Sklik.
-Sklik vrací částky v haléřích a skript je dělí 100. Kdyby čísla vyšla 100× menší/větší,
-přidej secret `SKLIK_MONEY_DIVISOR` s hodnotou `1`.
-
-Tržby ze SmartEmailingu se převádí na částky **bez DPH** (÷ 1,21), aby seděly s ostatními tržbami v dashboardu.
+- **Sklik:** náklady chodí v haléřích (÷ 100), hodnota konverzí už v Kč. Kdyby nesouhlasily se Sklikem,
+  secret `SKLIK_MONEY_DIVISOR` / `SKLIK_VALUE_DIVISOR` (výchozí 100 / 1) je přepíše.
+- **SmartEmailing:** tržby se převádí na částky bez DPH (÷ 1,21). Dokud je SmartEmailing neměří,
+  dashboard místo nich ukazuje prokliky.
+- **Trh** (CZ/SK/PL/HU) se bere z předpony názvu kampaně (`CZ_…`, `SK_…`).
+- **Štítky** = štítky automatizací ze SmartEmailingu + krátké části názvu kampaně psané velkými písmeny
+  (`CZ_B2C_TIK_…` → B2C, TIK).

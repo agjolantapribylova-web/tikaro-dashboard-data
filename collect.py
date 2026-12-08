@@ -22,6 +22,21 @@ DATE_FROM = TODAY - dt.timedelta(days=DAYS_BACK)
 OUT_FILE = os.environ.get("OUT_FILE", "marketing.json")
 
 
+def iso_date(v):
+    """Datum z API → 'YYYY-MM-DD' (Sklik posílá '20251103', SmartEmailing '2026-12-01T08:00:00+01:00')."""
+    digits = "".join(ch for ch in str(v or "")[:10] if ch.isdigit())
+    return f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}" if len(digits) >= 8 else None
+
+
+MARKET_RE = __import__("re").compile(r"^\s*(CZ|SK|PL|HU|DE|AT)(?=[\s_\-|])", __import__("re").I)
+
+
+def market_from_name(name):
+    """Trh z názvu kampaně, např. 'SK_B2B_ALL_Provoz Vánoce' → 'SK'."""
+    m = MARKET_RE.match(name or "")
+    return m.group(1).upper() if m else None
+
+
 def env(name):
     v = os.environ.get(name, "").strip()
     return v or None
@@ -32,6 +47,19 @@ def log(msg):
 
 
 # ---------------------------------------------------------------- SmartEmailing
+SE_TYPES = {"newsletter": "Kampaň", "automation": "Automatizace", "autoresponder": "Autoresponder",
+            "trigger_action": "Automatizace", "custom_email": "API e-mail", "transactional_email": "Transakční", "opt_in_email": "Opt-in"}
+NAME_TAG_RE = __import__("re").compile(r"^[A-Z0-9][A-Z0-9\-]{1,11}$")
+
+
+def tags_from_name(name):
+    """Štítky z názvu typu 'CZ_B2C_TIK_Singles Day_11/2026' → ['B2C', 'TIK'] (krátké části velkými písmeny)."""
+    parts = [p.strip() for p in (name or "").split("_")]
+    if len(parts) < 3 or not market_from_name(name):
+        return []
+    return [p for p in parts[1:-1] if NAME_TAG_RE.match(p)]
+
+
 def collect_smartemailing():
     user, key = env("SMARTEMAILING_USER"), env("SMARTEMAILING_API_KEY")
     if not (user and key):
@@ -39,11 +67,11 @@ def collect_smartemailing():
         return None
     url = "https://app.smartemailing.cz/api/v3/email-statistics/metrics"
     params = {
-        "group_by": "email_statistic_id",
+        "group_by": "email_statistic_id,time:day",          # kampaň × den (automatizace posílají průběžně)
         "include": "context,conversions",
-        "interaction_sources": "human,proxied",          # bez robotů
+        "interaction_sources": "human,proxied",               # bez robotů
         "time_from": f"{DATE_FROM.isoformat()}T00:00:00Z",
-        "time_to": f"{TODAY.isoformat()}T23:59:59Z",
+        "time_to": f"{TODAY.isoformat()}T23:00:00Z",
     }
     rows, cursor = [], None
     while True:
@@ -51,22 +79,33 @@ def collect_smartemailing():
         r = request_with_retry("GET", url, auth=(user, key), params=p, headers={"Content-Type": "application/json"})
         body = r.json()
         for b in body.get("data", []):
+            dims = b.get("dimensions") or {}
+            ctx = b.get("context") or {}
+            es, sender, auto = ctx.get("email_statistic") or {}, ctx.get("sender") or {}, ctx.get("automation") or {}
             m = b.get("metrics", {})
-            delivery = m.get("delivery", {})
-            inter = m.get("interactions", {})
+            delivery, inter = m.get("delivery", {}), m.get("interactions", {})
             conv = (((inter.get("conversions") or {}).get("order") or {}).get("total") or {})
             rev = ((conv.get("revenue_in_base_currency") or {}).get("revenue") or {})
             revenue = rev.get("without_vat")
             if revenue is None and rev.get("with_vat") is not None:
-                revenue = round(float(rev["with_vat"]) / 1.21, 2)   # SmartEmailing uvádí tržby s DPH → převod na bez DPH
-            sent_at = ((b.get("timeframe") or {}).get("first_email_sent_at") or "")[:10]
-            if not sent_at:
+                revenue = round(float(rev["with_vat"]) / 1.21, 2)   # tržby s DPH → bez DPH
+            day = iso_date(dims.get("time:day") or (b.get("timeframe") or {}).get("first_email_sent_at"))
+            if not day:
                 continue
+            name = (es.get("name") or f"E-mail {dims.get('email_statistic_id', '')}").strip()
+            if auto.get("name") and auto["name"].strip() not in name:
+                name = f"{auto['name'].strip()} – {name}"
+            tags = list(dict.fromkeys([*(auto.get("labels") or []), *tags_from_name(name)]))
             delivered = delivery.get("delivered") or 0
             rows.append({
-                "Datum": sent_at,
-                "Kampaň": ((b.get("context") or {}).get("email_statistic") or {}).get("name") or f"Kampaň {b.get('dimensions', {}).get('email_statistic_id', '')}",
-                "Trh": None,
+                "Datum": day,
+                "ID": dims.get("email_statistic_id") or es.get("id"),
+                "Kampaň": name,
+                "Typ": SE_TYPES.get(es.get("type"), es.get("type") or ""),
+                "Odesílatel": (sender.get("from") or "").strip().lower(),
+                "Odesílatel jméno": (sender.get("name") or "").strip(),
+                "Štítky": ", ".join(tags),
+                "Trh": market_from_name(name),
                 "Odesláno": delivery.get("sent") or delivery.get("attempted") or delivered,
                 "Doručeno": delivered,
                 "Otevření": ((inter.get("opens") or {}).get("unique")) or 0,
@@ -80,7 +119,7 @@ def collect_smartemailing():
             cursor = meta["cursor"]
         else:
             break
-    log(f"SmartEmailing: {len(rows)} kampaní")
+    log(f"SmartEmailing: {len({r['ID'] for r in rows})} e-mailů, {len(rows)} řádků (e-mail × den)")
     return rows
 
 
@@ -109,7 +148,8 @@ def collect_sklik():
     if not token:
         log("Sklik: přeskočeno (chybí SKLIK_TOKEN)")
         return None
-    divisor = float(env("SKLIK_MONEY_DIVISOR") or 100)          # Sklik vrací částky v haléřích → /100 = Kč
+    divisor = float(env("SKLIK_MONEY_DIVISOR") or 100)          # náklady Sklik vrací v haléřích → /100 = Kč
+    value_divisor = float(env("SKLIK_VALUE_DIVISOR") or 1)      # hodnotu konverzí vrací už v Kč (ověřeno na datech)
     session = sklik_call("client.loginByToken", token)["session"]
     user = {"session": session}
     cols = ["id", "name", "impressions", "clicks", "totalMoney", "conversions", "conversionValue"]
@@ -142,15 +182,19 @@ def collect_sklik():
                 for st in camp.get("stats") or []:
                     if not any(st.get(k) for k in ("impressions", "clicks", "totalMoney")):
                         continue
+                    day = iso_date(st.get("date"))
+                    if not day:
+                        continue
+                    name = camp.get("name") or f"Kampaň {camp.get('id')}"
                     rows.append({
-                        "Datum": str(st.get("date"))[:10],
-                        "Kampaň": camp.get("name") or f"Kampaň {camp.get('id')}",
-                        "Trh": None,
+                        "Datum": day,
+                        "Kampaň": name,
+                        "Trh": market_from_name(name),
                         "Zobrazení": st.get("impressions") or 0,
                         "Prokliky": st.get("clicks") or 0,
                         "Náklady": round((st.get("totalMoney") or 0) / divisor, 2),
                         "Konverze": st.get("conversions") or 0,
-                        "Hodnota konverzí": round((st.get("conversionValue") or 0) / divisor, 2),
+                        "Hodnota konverzí": round((st.get("conversionValue") or 0) / value_divisor, 2),
                     })
             if not items:
                 break
@@ -175,10 +219,36 @@ def request_with_retry(method, url, ok_codes=(), **kw):
     raise RuntimeError(f"{method} {url}: limit API se nepodařilo překonat")
 
 
+def encrypt(data: bytes, passphrase: str) -> bytes:
+    """AES-256-GCM, klíč z hesla přes PBKDF2-SHA256. Dashboard umí totéž rozšifrovat v prohlížeči."""
+    import base64
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+    salt, iv, iters = os.urandom(16), os.urandom(12), 250_000
+    key = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=iters).derive(passphrase.encode("utf-8"))
+    ct = AESGCM(key).encrypt(iv, data, None)
+    b64 = lambda x: base64.b64encode(x).decode("ascii")
+    return json.dumps({"v": 1, "alg": "AES-GCM", "kdf": "PBKDF2-SHA256", "iter": iters,
+                       "salt": b64(salt), "iv": b64(iv), "ct": b64(ct)}).encode("utf-8")
+
+
+def publish_encrypted(data: bytes):
+    key = env("DATA_KEY")
+    if not key:
+        log("Zveřejnění: přeskočeno (chybí DATA_KEY)")
+        return
+    os.makedirs("data", exist_ok=True)
+    path = os.path.join("data", env("PUBLIC_FILENAME") or "marketing.enc.json")
+    with open(path, "wb") as f:
+        f.write(encrypt(data, key))
+    log(f"Zašifrováno do {path} - workflow ho uloží do repozitáře, odkud si ho dashboard načte")
+
+
 def upload_ftp(data: bytes):
     host, user, pwd = env("FTP_HOST"), env("FTP_USER"), env("FTP_PASSWORD")
     if not (host and user and pwd):
-        log("FTP: přeskočeno (chybí FTP_HOST / FTP_USER / FTP_PASSWORD) - soubor je jen ke stažení v GitHubu")
+        log("FTP: nepoužívá se")
         return
     folder, name = env("FTP_DIR") or "", env("FTP_FILENAME") or OUT_FILE
     last = None
@@ -221,6 +291,7 @@ def main():
         f.write(data)
     log(f"Uloženo {OUT_FILE}: {', '.join(f'{k} ({len(v)})' for k, v in sheets.items()) or 'žádná data'}")
     if sheets:
+        publish_encrypted(data)
         upload_ftp(data)
     if errors:
         sys.exit("Některé zdroje selhaly:\n" + "\n".join(errors))
