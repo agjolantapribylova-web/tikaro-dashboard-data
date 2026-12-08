@@ -11,6 +11,7 @@ import ftplib
 import io
 import json
 import os
+import re
 import sys
 import time
 
@@ -157,40 +158,81 @@ def meta_action(items, types):
 PURCHASE_TYPES = ["omni_purchase", "purchase", "offsite_conversion.fb_pixel_purchase"]
 
 
+PARTIAL_ERRORS = []      # chyby jednotlivých účtů - ostatní data se uloží, workflow jen nahlásí chybu
+
+
+def meta_token_info(ver, token):
+    """Pro log: komu token patří a jaká má oprávnění (token samotný se nevypisuje)."""
+    try:
+        me = requests.get(f"https://graph.facebook.com/{ver}/me", params={"access_token": token, "fields": "id,name"}, timeout=30).json()
+        perms = requests.get(f"https://graph.facebook.com/{ver}/me/permissions", params={"access_token": token}, timeout=30).json()
+        granted = [x.get("permission") for x in perms.get("data", []) if x.get("status") == "granted"]
+        who = me.get("name") or (me.get("error") or {}).get("message", "?")
+        return f"{who}; oprávnění: {', '.join(granted) or 'žádná'}"
+    except Exception as e:                                        # noqa: BLE001
+        return f"nepodařilo se ověřit ({e})"
+
+
+def meta_account_rows(ver, acc_id, market, token):
+    rows = []
+    for since, until in date_windows(30):                        # po 30 dnech, ať dotaz nevyprší
+        url = f"https://graph.facebook.com/{ver}/{acc_id}/insights"
+        params = {
+            "access_token": token, "level": "campaign", "time_increment": 1, "limit": 500,
+            "fields": "campaign_id,campaign_name,spend,impressions,clicks,reach,actions,action_values",
+            "time_range": json.dumps({"since": since.isoformat(), "until": until.isoformat()}),
+        }
+        while url:
+            body = request_with_retry("GET", url, params=params).json()
+            for d in body.get("data", []):
+                name = d.get("campaign_name") or f"Kampaň {d.get('campaign_id')}"
+                rows.append({
+                    "Datum": iso_date(d.get("date_start")),
+                    "Kampaň": name,
+                    "Trh": market or market_from_name(name),
+                    "Zobrazení": int(d.get("impressions") or 0),
+                    "Prokliky": int(d.get("clicks") or 0),
+                    "Náklady": round(float(d.get("spend") or 0), 2),
+                    "Konverze": meta_action(d.get("actions"), PURCHASE_TYPES),
+                    "Hodnota konverzí": round(meta_action(d.get("action_values"), PURCHASE_TYPES) / 1.21, 2),  # Meta posílá s DPH
+                    "Dosah": int(d.get("reach") or 0),
+                })
+            url = (body.get("paging") or {}).get("next")          # další stránka už obsahuje všechny parametry
+            params = None
+    return rows
+
+
 def collect_meta():
-    token, accounts = env("META_TOKEN"), parse_accounts(env("META_AD_ACCOUNTS"))
-    if not (token and accounts):
+    # META_TOKEN může obsahovat i víc tokenů oddělených čárkou (např. jeden pro každé firemní portfolio)
+    tokens = [t for t in re.split(r"[\s,;]+", env("META_TOKEN") or "") if t]
+    accounts = parse_accounts(env("META_AD_ACCOUNTS"))
+    if not (tokens and accounts):
         log("Meta Ads: přeskočeno (chybí META_TOKEN / META_AD_ACCOUNTS)")
         return None
     ver = env("META_API_VERSION") or "v25.0"
-    rows = []
+    for i, t in enumerate(tokens, 1):
+        log(f"Meta token {i}: {meta_token_info(ver, t)}")
+    rows, ok = [], 0
     for acc, market in accounts:
         acc_id = acc if acc.startswith("act_") else f"act_{acc}"
-        for since, until in date_windows(30):                    # po 30 dnech, ať dotaz nevyprší
-            url = f"https://graph.facebook.com/{ver}/{acc_id}/insights"
-            params = {
-                "access_token": token, "level": "campaign", "time_increment": 1, "limit": 500,
-                "fields": "campaign_id,campaign_name,spend,impressions,clicks,reach,actions,action_values",
-                "time_range": json.dumps({"since": since.isoformat(), "until": until.isoformat()}),
-            }
-            while url:
-                body = request_with_retry("GET", url, params=params).json()
-                for d in body.get("data", []):
-                    name = d.get("campaign_name") or f"Kampaň {d.get('campaign_id')}"
-                    rows.append({
-                        "Datum": iso_date(d.get("date_start")),
-                        "Kampaň": name,
-                        "Trh": market or market_from_name(name),
-                        "Zobrazení": int(d.get("impressions") or 0),
-                        "Prokliky": int(d.get("clicks") or 0),
-                        "Náklady": round(float(d.get("spend") or 0), 2),
-                        "Konverze": meta_action(d.get("actions"), PURCHASE_TYPES),
-                        "Hodnota konverzí": round(meta_action(d.get("action_values"), PURCHASE_TYPES) / 1.21, 2),  # Meta posílá s DPH
-                        "Dosah": int(d.get("reach") or 0),
-                    })
-                url = (body.get("paging") or {}).get("next")      # další stránka už obsahuje všechny parametry
-                params = None
-    log(f"Meta Ads: {len(rows)} řádků (kampaň × den) z {len(accounts)} účtů")
+        last = None
+        for i, t in enumerate(tokens, 1):
+            try:
+                got = meta_account_rows(ver, acc_id, market, t)
+                rows += got
+                ok += 1
+                log(f"  {acc_id}: {len(got)} řádků (token {i})")
+                last = None
+                break
+            except Exception as e:                                # noqa: BLE001
+                last = e
+        if last:
+            msg = f"Meta Ads {acc_id}: žádný token nemá přístup - {last}"
+            log("CHYBA " + msg)
+            PARTIAL_ERRORS.append(msg)
+    if not ok:
+        raise RuntimeError("žádný reklamní účet se nepodařilo načíst (viz výše)")
+    log(f"Meta Ads: {len(rows)} řádků (kampaň × den) z {ok}/{len(accounts)} účtů")
     return rows
 
 
@@ -415,6 +457,7 @@ def main():
     if sheets:
         publish_encrypted(data)
         upload_ftp(data)
+    errors += [e for e in PARTIAL_ERRORS if not any(e in x for x in errors)]
     if errors:
         sys.exit("Některé zdroje selhaly:\n" + "\n".join(errors))
 
