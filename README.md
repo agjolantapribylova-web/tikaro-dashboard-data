@@ -9,7 +9,9 @@ který zná jen šablona na Bizboxu. Bez klíče je soubor nečitelný, proto m�
 | SmartEmailing | ✅ | `SMARTEMAILING_USER`, `SMARTEMAILING_API_KEY` |
 | Sklik | ✅ | `SKLIK_TOKEN` (API Drak) |
 | Šifrování | ✅ | `DATA_KEY` |
-| Meta Ads, GA4, Google Ads, Heureka | připravujeme | – |
+| Meta Ads | ✅ | `META_TOKEN`, `META_AD_ACCOUNTS` |
+| GA4 | ✅ | `GA4_CREDENTIALS`, `GA4_PROPERTY_IDS` |
+| Google Ads, Heureka | připravujeme | – |
 
 Zdroj bez vyplněných údajů se přeskočí, nic se nerozbije.
 
@@ -22,6 +24,10 @@ GitHub → tento repozitář → **Settings → Secrets and variables → Action
 | `SMARTEMAILING_USER` | e-mail, kterým se přihlašuješ do SmartEmailingu | – |
 | `SMARTEMAILING_API_KEY` | API klíč | SmartEmailing → Nastavení účtu → API klíče |
 | `SKLIK_TOKEN` | API token (API Drak) | Sklik → Nastavení → dole „API klíč“ |
+| `META_TOKEN` | token systémového uživatele (oprávnění ads_read) | Meta Business → Nastavení → Systémoví uživatelé → Vygenerovat token |
+| `META_AD_ACCOUNTS` | ID reklamních účtů s trhem, např. `123456789:CZ, 987654321:SK` | Správce reklam → v adrese `act=…` |
+| `GA4_CREDENTIALS` | celý obsah JSON klíče servisního účtu | Google Cloud → Servisní účty → Klíče → Přidat klíč (JSON) |
+| `GA4_PROPERTY_IDS` | ID služeb GA4 s trhem, např. `123456789:CZ, 234567890:SK` | GA4 → Administrace → Podrobnosti o službě |
 | `DATA_KEY` | dlouhé heslo (aspoň 30 znaků, náhodné) | vymysli si / vygeneruj ve správci hesel |
 
 **Stejné `DATA_KEY` vlož do šablony dashboardu v Bizboxu** (`{%- set DATA_KEY = '...' -%}`).
@@ -41,6 +47,9 @@ Tuto adresu dej do šablony do `DATA_URL`.
 - červený křížek = klikni na běh, v logu je napsané, který zdroj selhal a proč.
 
 ## Poznámky k datům
+
+- **Meta Ads:** nákupy = `omni_purchase` (jinak `purchase`), hodnota konverzí převedena na bez DPH (÷ 1,21).
+- **GA4:** relace, uživatelé, zapojení a nákupy po dnech a výchozích skupinách kanálů.
 
 - **Sklik:** náklady chodí v haléřích (÷ 100), hodnota konverzí už v Kč. Kdyby nesouhlasily se Sklikem,
   secret `SKLIK_MONEY_DIVISOR` / `SKLIK_VALUE_DIVISOR` (výchozí 100 / 1) je přepíše.

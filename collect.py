@@ -123,6 +123,128 @@ def collect_smartemailing():
     return rows
 
 
+# ---------------------------------------------------------------- společné pro účty s trhem
+def parse_accounts(value):
+    """'123:CZ, 456:SK' → [('123','CZ'), ('456','SK')]; trh je nepovinný."""
+    out = []
+    for part in (value or "").replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        acc, _, mk = part.partition(":")
+        out.append((acc.strip(), mk.strip().upper() or None))
+    return out
+
+
+def date_windows(days=30):
+    start = DATE_FROM
+    while start <= TODAY:
+        end = min(start + dt.timedelta(days=days - 1), TODAY)
+        yield start, end
+        start = end + dt.timedelta(days=1)
+
+
+# ---------------------------------------------------------------- Meta Ads
+def meta_action(items, types):
+    """Z pole actions / action_values vybere první dostupný typ nákupu."""
+    by = {a.get("action_type"): float(a.get("value") or 0) for a in (items or [])}
+    for t in types:
+        if t in by:
+            return by[t]
+    return 0.0
+
+
+PURCHASE_TYPES = ["omni_purchase", "purchase", "offsite_conversion.fb_pixel_purchase"]
+
+
+def collect_meta():
+    token, accounts = env("META_TOKEN"), parse_accounts(env("META_AD_ACCOUNTS"))
+    if not (token and accounts):
+        log("Meta Ads: přeskočeno (chybí META_TOKEN / META_AD_ACCOUNTS)")
+        return None
+    ver = env("META_API_VERSION") or "v25.0"
+    rows = []
+    for acc, market in accounts:
+        acc_id = acc if acc.startswith("act_") else f"act_{acc}"
+        for since, until in date_windows(30):                    # po 30 dnech, ať dotaz nevyprší
+            url = f"https://graph.facebook.com/{ver}/{acc_id}/insights"
+            params = {
+                "access_token": token, "level": "campaign", "time_increment": 1, "limit": 500,
+                "fields": "campaign_id,campaign_name,spend,impressions,clicks,reach,actions,action_values",
+                "time_range": json.dumps({"since": since.isoformat(), "until": until.isoformat()}),
+            }
+            while url:
+                body = request_with_retry("GET", url, params=params).json()
+                for d in body.get("data", []):
+                    name = d.get("campaign_name") or f"Kampaň {d.get('campaign_id')}"
+                    rows.append({
+                        "Datum": iso_date(d.get("date_start")),
+                        "Kampaň": name,
+                        "Trh": market or market_from_name(name),
+                        "Zobrazení": int(d.get("impressions") or 0),
+                        "Prokliky": int(d.get("clicks") or 0),
+                        "Náklady": round(float(d.get("spend") or 0), 2),
+                        "Konverze": meta_action(d.get("actions"), PURCHASE_TYPES),
+                        "Hodnota konverzí": round(meta_action(d.get("action_values"), PURCHASE_TYPES) / 1.21, 2),  # Meta posílá s DPH
+                        "Dosah": int(d.get("reach") or 0),
+                    })
+                url = (body.get("paging") or {}).get("next")      # další stránka už obsahuje všechny parametry
+                params = None
+    log(f"Meta Ads: {len(rows)} řádků (kampaň × den) z {len(accounts)} účtů")
+    return rows
+
+
+# ---------------------------------------------------------------- GA4
+GA4_METRICS = ["sessions", "totalUsers", "newUsers", "engagedSessions", "keyEvents", "ecommercePurchases", "purchaseRevenue"]
+
+
+def ga4_token(creds_json):
+    from google.oauth2 import service_account
+    from google.auth.transport.requests import Request
+    info = json.loads(creds_json)
+    creds = service_account.Credentials.from_service_account_info(info, scopes=["https://www.googleapis.com/auth/analytics.readonly"])
+    creds.refresh(Request())
+    return creds.token
+
+
+def collect_ga4():
+    creds, props = env("GA4_CREDENTIALS"), parse_accounts(env("GA4_PROPERTY_IDS"))
+    if not (creds and props):
+        log("GA4: přeskočeno (chybí GA4_CREDENTIALS / GA4_PROPERTY_IDS)")
+        return None
+    token = ga4_token(creds)
+    rows = []
+    for prop, market in props:
+        url = f"https://analyticsdata.googleapis.com/v1beta/properties/{prop}:runReport"
+        offset = 0
+        while True:
+            body = {
+                "dateRanges": [{"startDate": DATE_FROM.isoformat(), "endDate": TODAY.isoformat()}],
+                "dimensions": [{"name": "date"}, {"name": "sessionDefaultChannelGroup"}],
+                "metrics": [{"name": m} for m in GA4_METRICS],
+                "limit": 100000, "offset": offset, "keepEmptyRows": False,
+            }
+            res = request_with_retry("POST", url, json=body, headers={"Authorization": f"Bearer {token}"}).json()
+            data = res.get("rows") or []
+            for r in data:
+                dims = [d.get("value") for d in r.get("dimensionValues", [])]
+                vals = [float(m.get("value") or 0) for m in r.get("metricValues", [])]
+                v = dict(zip(GA4_METRICS, vals))
+                rows.append({
+                    "Datum": iso_date(dims[0]),
+                    "Kanál": dims[1] or "(neurčeno)",
+                    "Trh": market,
+                    "Relace": int(v["sessions"]), "Uživatelé": int(v["totalUsers"]), "Noví uživatelé": int(v["newUsers"]),
+                    "Zapojené relace": int(v["engagedSessions"]), "Klíčové události": round(v["keyEvents"], 2),
+                    "Nákupy": int(v["ecommercePurchases"]), "Tržby": round(v["purchaseRevenue"], 2),
+                })
+            offset += len(data)
+            if not data or offset >= int(res.get("rowCount") or 0):
+                break
+    log(f"GA4: {len(rows)} řádků (den × kanál) z {len(props)} webů")
+    return rows
+
+
 # ---------------------------------------------------------------- Sklik
 SKLIK_URL = "https://api.sklik.cz/drak/json/v5/"
 
@@ -277,7 +399,7 @@ def upload_ftp(data: bytes):
 
 def main():
     sheets, errors = {}, []
-    for name, fn in [("Emailing", collect_smartemailing), ("Sklik", collect_sklik)]:
+    for name, fn in [("Emailing", collect_smartemailing), ("Sklik", collect_sklik), ("Meta Ads", collect_meta), ("GA4", collect_ga4)]:
         try:
             rows = fn()
             if rows is not None:
