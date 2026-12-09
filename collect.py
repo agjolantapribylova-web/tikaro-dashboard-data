@@ -279,6 +279,141 @@ def ga4_token(creds_json):
     return creds.token
 
 
+# ---------------------------------------------------------------- Ceny a konkurence
+HEUREKA_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "cs-CZ,cs;q=0.9,en;q=0.6",
+}
+
+
+def decrypt(blob: bytes, passphrase: str) -> bytes:
+    import base64
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+    env_ = json.loads(blob)
+    b = lambda k: base64.b64decode(env_[k])
+    key = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=b("salt"), iterations=int(env_["iter"])).derive(passphrase.encode("utf-8"))
+    return AESGCM(key).decrypt(b("iv"), b("ct"), None)
+
+
+def previous_sheet(name):
+    """Řádky listu z minulého (zašifrovaného) souboru v repozitáři - kvůli historii cen."""
+    path = os.path.join("data", env("PUBLIC_FILENAME") or "marketing.enc.json")
+    if not (os.path.exists(path) and env("DATA_KEY")):
+        return []
+    try:
+        with open(path, "rb") as f:
+            return json.loads(decrypt(f.read(), env("DATA_KEY"))).get("sheets", {}).get(name, []) or []
+    except Exception as e:                                        # noqa: BLE001
+        log(f"  historie {name}: nelze načíst ({e})")
+        return []
+
+
+def feed_products():
+    """Naše produkty z Heureka feedu (jen vybrané typy brandu)."""
+    import xml.etree.ElementTree as ET
+    url = env("PRICE_FEED_URL") or "https://www.tikaro.cz/xml/cs_zbozi_heureka.xml"
+    types = {t.strip().upper() for t in (env("PRICE_BRAND_TYPES") or "OPP,OPS").split(",") if t.strip()}
+    root = ET.fromstring(request_with_retry("GET", url).content)
+    out = []
+    for it in root.iter("SHOPITEM"):
+        g = lambda tag: (it.findtext(tag) or "").strip()
+        params = {(p.findtext("PARAM_NAME") or "").strip().lower(): (p.findtext("VAL") or "").strip() for p in it.findall("PARAM")}
+        btype = params.get("typ brandu", "")
+        if types and btype.upper() not in types:
+            continue
+        try:
+            price = float(g("PRICE_VAT").replace(",", "."))
+        except ValueError:
+            continue
+        out.append({"id": g("ITEM_ID"), "name": g("PRODUCTNAME") or g("PRODUCT"), "ean": g("EAN"), "price": price,
+                    "url": g("URL"), "brand": g("MANUFACTURER"), "btype": btype, "category": g("CATEGORYTEXT")})
+    log(f"Feed: {len(out)} produktů s typem brandu {', '.join(sorted(types))}")
+    return out
+
+
+def heureka_offers(sess, ean):
+    """Nabídky na Heurece podle EAN. Vrací (stav, seznam (obchod, cena), url produktu)."""
+    import html as htmlmod
+    r = sess.get("https://www.heureka.cz/", params={"h[fraze]": ean}, headers=HEUREKA_HEADERS, timeout=30, allow_redirects=True)
+    if r.status_code in (403, 429) or "captcha" in r.text[:5000].lower():
+        return f"blokováno (HTTP {r.status_code})", [], None
+    if r.status_code >= 400:
+        return f"HTTP {r.status_code}", [], None
+    page, url = r.text, r.url
+    # výsledek hledání → odkaz na detail produktu
+    if "h[fraze]" in url or "h%5Bfraze%5D" in url:
+        m = re.search(r'href="(https://[a-z0-9\-]+\.heureka\.cz/[^"?#]+/)"', page)
+        if not m:
+            return "nenalezeno", [], None
+        url = m.group(1)
+        r = sess.get(url, headers=HEUREKA_HEADERS, timeout=30)
+        if r.status_code >= 400:
+            return f"detail HTTP {r.status_code}", [], url
+        page = r.text
+    offers = []
+    for blk in re.findall(r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>', page, re.S):
+        try:
+            data = json.loads(htmlmod.unescape(blk))
+        except ValueError:
+            continue
+        for d in data if isinstance(data, list) else [data]:
+            if not isinstance(d, dict) or "Product" not in str(d.get("@type")):
+                continue
+            off = d.get("offers") or {}
+            for o in off if isinstance(off, list) else ([off] + list(off.get("offers") or []) if isinstance(off, dict) else []):
+                if not isinstance(o, dict):
+                    continue
+                seller = (o.get("seller") or {}).get("name") if isinstance(o.get("seller"), dict) else None
+                price = o.get("price") or o.get("lowPrice")
+                if price is None:
+                    continue
+                offers.append((seller or "Heureka – nejnižší cena", float(str(price).replace(",", "."))))
+    if not offers:
+        return "bez cen ve stránce", [], url
+    return "ok", offers, url
+
+
+def collect_competitors():
+    if (env("PRICE_MONITOR") or "1") == "0":
+        log("Konkurence: vypnuto (PRICE_MONITOR=0)")
+        return None
+    prods = feed_products()
+    today = TODAY.isoformat()
+    rows = [{"Datum": today, "Artikl": p["id"], "Produkt": p["name"], "EAN": p["ean"], "Obchod": "Tikaro", "Cena": p["price"],
+             "URL": p["url"], "Výrobce": p["brand"], "Typ brandu": p["btype"], "Zdroj": "feed"} for p in prods]
+    # Heureka - zkusí se; pokud blokuje, nic se nerozbije, jen se to zapíše do logu
+    sess, stats, blocked, found = requests.Session(), {}, False, 0
+    for i, p in enumerate([p for p in prods if p["ean"]]):
+        try:
+            state, offers, url = heureka_offers(sess, p["ean"])
+        except Exception as e:                                    # noqa: BLE001
+            state, offers, url = f"chyba {type(e).__name__}", [], None
+        stats[state.split(" (")[0]] = stats.get(state.split(" (")[0], 0) + 1
+        if state.startswith("blokováno"):
+            if i < 3:
+                time.sleep(5)
+                continue
+            blocked = True
+            log(f"  Heureka: {state} - automatické čtení zablokovala, zkoušet dál nemá smysl")
+            break
+        for shop, price in offers:
+            if shop.strip().lower() in ("tikaro", "tikaro.cz", "www.tikaro.cz"):
+                continue
+            rows.append({"Datum": today, "Artikl": p["id"], "Produkt": p["name"], "EAN": p["ean"], "Obchod": shop, "Cena": price,
+                         "URL": url, "Výrobce": p["brand"], "Typ brandu": p["btype"], "Zdroj": "Heureka"})
+        found += bool(offers)
+        time.sleep(1.5)                                           # šetrně, ať Heureku nezahlcujeme
+    log(f"  Heureka: produkty s cenami {found}/{len(prods)}; stavy: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
+    # historie: předchozí týdny (max. 26) zůstávají, dnešek se přepíše
+    keep_from = (TODAY - dt.timedelta(days=int(env("PRICE_HISTORY_DAYS") or 182))).isoformat()
+    hist = [r for r in previous_sheet("Konkurence") if keep_from <= str(r.get("Datum")) < today]
+    log(f"Konkurence: {len(rows)} cen dnes + {len(hist)} z historie" + (" (Heureka blokuje)" if blocked else ""))
+    return hist + rows
+
+
 def collect_google_ads():
     """Google Ads: data ukládá Google Ads skript do soukromého GitHub repozitáře (složka gads/, jeden soubor na účet)."""
     repo, tok = env("GADS_REPO"), env("GADS_REPO_TOKEN")
@@ -567,7 +702,7 @@ def collect_rates(quiet=False):
 
 def main():
     sheets, errors = {}, []
-    for name, fn in [("Emailing", collect_smartemailing), ("Sklik", collect_sklik), ("Meta Ads", collect_meta), ("GA4", collect_ga4), ("Google Ads", collect_google_ads), ("Kurzy", collect_rates)]:
+    for name, fn in [("Emailing", collect_smartemailing), ("Sklik", collect_sklik), ("Meta Ads", collect_meta), ("GA4", collect_ga4), ("Google Ads", collect_google_ads), ("Konkurence", collect_competitors), ("Kurzy", collect_rates)]:
         try:
             rows = fn()
             if rows is not None:
