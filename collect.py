@@ -273,6 +273,42 @@ def ga4_token(creds_json):
     return creds.token
 
 
+def collect_google_ads():
+    """Google Ads: data ukládá Google Ads skript do soukromého GitHub repozitáře (složka gads/, jeden soubor na účet)."""
+    repo, tok = env("GADS_REPO"), env("GADS_REPO_TOKEN")
+    if not (repo and tok):
+        log("Google Ads: přeskočeno (chybí GADS_REPO / GADS_REPO_TOKEN)")
+        return None
+    repo = re.sub(r"^https?://github\.com/", "", repo.strip()).strip("/")
+    hdr = {"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+    files = request_with_retry("GET", f"https://api.github.com/repos/{repo}/contents/gads", headers=hdr).json()
+    rates, rows = None, []
+    num = lambda x: float(str(x).replace(",", ".")) if x not in (None, "") else 0.0
+    for f in files if isinstance(files, list) else []:
+        if not f.get("name", "").endswith(".json"):
+            continue
+        data = request_with_retry("GET", f"https://api.github.com/repos/{repo}/contents/{f['path']}",
+                                  headers=dict(hdr, Accept="application/vnd.github.raw")).json()
+        cur = str(data.get("currency") or "CZK").upper()
+        k = 1.0
+        if cur != "CZK":                                      # dashboard počítá Google Ads v Kč
+            rates = rates or cnb_rates()
+            k = rates.get(cur) or 1.0
+        for d in data.get("rows", []):
+            rows.append({
+                "Datum": iso_date(d.get("date")), "Kampaň": d.get("campaign") or "(bez názvu)",
+                "Trh": data.get("market") or market_from_name(d.get("campaign") or ""),
+                "Zobrazení": int(num(d.get("impr"))), "Prokliky": int(num(d.get("clicks"))),
+                "Náklady": round(num(d.get("cost")) * k, 2), "Konverze": round(num(d.get("conv")), 2),
+                "Hodnota konverzí": round(num(d.get("value")) * k, 2),
+            })
+        log(f"  Google Ads {f['name']}: {len(data.get('rows', []))} řádků, měna {cur}, export {data.get('exported')}")
+    if not rows:
+        raise RuntimeError(f"v repozitáři {repo} (složka gads/) nejsou žádná data - proběhl už Google Ads skript?")
+    log(f"Google Ads: {len(rows)} řádků (kampaň × den)")
+    return rows
+
+
 def collect_ga4():
     creds, props = env("GA4_CREDENTIALS"), parse_accounts(env("GA4_PROPERTY_IDS"))
     if not ((creds or env("GA4_REFRESH_TOKEN")) and props):
@@ -480,7 +516,18 @@ def upload_ftp(data: bytes):
     raise RuntimeError(f"FTP upload selhal: {last}")
 
 
-def collect_rates():
+_RATES = None
+
+
+def cnb_rates():
+    """{měna: Kč za 1 jednotku} z ČNB, stažené jednou za běh."""
+    global _RATES
+    if _RATES is None:
+        _RATES = {x["Měna"]: x["Kurz"] for x in collect_rates(quiet=True)}
+    return _RATES
+
+
+def collect_rates(quiet=False):
     """Aktuální kurzy ČNB (Kč za 1 jednotku měny) - dashboard s nimi přepočítá „Vše“ na Kč."""
     r = request_with_retry("GET", "https://www.cnb.cz/cs/financni-trhy/devizovy-trh/kurzy-devizoveho-trhu/kurzy-devizoveho-trhu/denni_kurz.txt")
     lines = r.content.decode("utf-8", "replace").splitlines()
@@ -491,13 +538,14 @@ def collect_rates():
         if len(parts) == 5:
             amount, code, rate = parts[2], parts[3], parts[4]
             rows.append({"Měna": code, "Kurz": round(float(rate.replace(",", ".")) / float(amount), 6), "Datum": day})
-    log(f"Kurzy ČNB ({day}): " + ", ".join(f"{x['Měna']} {x['Kurz']}" for x in rows if x["Měna"] in ("EUR", "PLN", "HUF")))
+    if not quiet:
+        log(f"Kurzy ČNB ({day}): " + ", ".join(f"{x['Měna']} {x['Kurz']}" for x in rows if x["Měna"] in ("EUR", "PLN", "HUF")))
     return rows
 
 
 def main():
     sheets, errors = {}, []
-    for name, fn in [("Emailing", collect_smartemailing), ("Sklik", collect_sklik), ("Meta Ads", collect_meta), ("GA4", collect_ga4), ("Kurzy", collect_rates)]:
+    for name, fn in [("Emailing", collect_smartemailing), ("Sklik", collect_sklik), ("Meta Ads", collect_meta), ("GA4", collect_ga4), ("Google Ads", collect_google_ads), ("Kurzy", collect_rates)]:
         try:
             rows = fn()
             if rows is not None:
