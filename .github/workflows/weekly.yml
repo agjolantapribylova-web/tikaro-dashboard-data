@@ -33,6 +33,9 @@ jobs:
           META_AD_ACCOUNTS: ${{ secrets.META_AD_ACCOUNTS }}
           GA4_CREDENTIALS: ${{ secrets.GA4_CREDENTIALS }}
           GA4_PROPERTY_IDS: ${{ secrets.GA4_PROPERTY_IDS }}
+          GA4_CLIENT_ID: ${{ secrets.GA4_CLIENT_ID }}
+          GA4_CLIENT_SECRET: ${{ secrets.GA4_CLIENT_SECRET }}
+          GA4_REFRESH_TOKEN: ${{ secrets.GA4_REFRESH_TOKEN }}
           DATA_KEY: ${{ secrets.DATA_KEY }}
           FTP_HOST: ${{ secrets.FTP_HOST }}
           FTP_USER: ${{ secrets.FTP_USER }}
