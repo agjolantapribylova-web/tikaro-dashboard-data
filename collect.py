@@ -168,7 +168,7 @@ def meta_token_info(ver, token):
         perms = requests.get(f"https://graph.facebook.com/{ver}/me/permissions", params={"access_token": token}, timeout=30).json()
         granted = [x.get("permission") for x in perms.get("data", []) if x.get("status") == "granted"]
         who = me.get("name") or (me.get("error") or {}).get("message", "?")
-        accs = requests.get(f"https://graph.facebook.com/{ver}/me/adaccounts",
+        accs = requests.get(f"https://graph.facebook.com/{ver}/me/assigned_ad_accounts",
                             params={"access_token": token, "fields": "account_id,name,business{name}", "limit": 100}, timeout=30).json()
         seen = [f"{a.get('account_id')} „{a.get('name')}“" + (f" ({(a.get('business') or {}).get('name')})" if a.get('business') else "")
                 for a in accs.get("data", [])]
@@ -231,6 +231,17 @@ def collect_meta():
             except Exception as e:                                # noqa: BLE001
                 last = e
         if last:
+            for i, t in enumerate(tokens, 1):
+                try:
+                    info = requests.get(f"https://graph.facebook.com/{ver}/{acc_id}", timeout=30, params={
+                        "access_token": t, "fields": "name,account_status,owner,business{id,name}"}).json()
+                    if "error" in info:
+                        log(f"    token {i} o účtu {acc_id}: {info['error'].get('message')}")
+                    else:
+                        b = info.get("business") or {}
+                        log(f"    token {i} o účtu {acc_id}: „{info.get('name')}“, vlastník {b.get('name') or '?'} (ID {b.get('id') or info.get('owner')}), stav {info.get('account_status')}")
+                except Exception as e:                            # noqa: BLE001
+                    log(f"    token {i} o účtu {acc_id}: {e}")
             msg = f"Meta Ads {acc_id}: žádný token nemá přístup - {last}"
             log("CHYBA " + msg)
             PARTIAL_ERRORS.append(msg)
@@ -269,7 +280,19 @@ def collect_ga4():
         return None
     token = ga4_token(creds)
     rows = []
+    try:   # pro kontrolu: ke kterým službám GA4 má přihlášený účet přístup (ID služby se nepovažují za tajná)
+        summ = requests.get("https://analyticsadmin.googleapis.com/v1beta/accountSummaries", timeout=30,
+                            headers={"Authorization": f"Bearer {token}"}, params={"pageSize": 200}).json()
+        if "error" in summ:
+            log(f"GA4 dostupné služby: nelze zjistit ({summ['error'].get('message', '')[:150]})")
+        else:
+            lst = [f"{ps.get('property', '').split('/')[-1]} „{ps.get('displayName')}“ (účet {a.get('displayName')})"
+                   for a in summ.get("accountSummaries", []) for ps in a.get("propertySummaries", [])]
+            log("GA4 dostupné služby: " + ("; ".join(lst) or "žádné"))
+    except Exception as e:                                        # noqa: BLE001
+        log(f"GA4 dostupné služby: nelze zjistit ({e})")
     for prop, market in props:
+        prop = prop.strip().replace("properties/", "")
         url = f"https://analyticsdata.googleapis.com/v1beta/properties/{prop}:runReport"
         offset = 0
         while True:
