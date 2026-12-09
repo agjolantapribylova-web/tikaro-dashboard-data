@@ -293,6 +293,11 @@ def collect_ga4():
         log(f"GA4 dostupné služby: nelze zjistit ({e})")
     for prop, market in props:
         prop = prop.strip().replace("properties/", "")
+        try:   # měna, ve které GA4 služba počítá tržby (CZK / EUR / PLN)
+            cur = requests.get(f"https://analyticsadmin.googleapis.com/v1beta/properties/{prop}", timeout=30,
+                               headers={"Authorization": f"Bearer {token}"}).json().get("currencyCode") or "CZK"
+        except Exception:                                         # noqa: BLE001
+            cur = "CZK"
         url = f"https://analyticsdata.googleapis.com/v1beta/properties/{prop}:runReport"
         offset = 0
         while True:
@@ -314,7 +319,7 @@ def collect_ga4():
                     "Trh": market,
                     "Relace": int(v["sessions"]), "Uživatelé": int(v["totalUsers"]), "Noví uživatelé": int(v["newUsers"]),
                     "Zapojené relace": int(v["engagedSessions"]), "Klíčové události": round(v["keyEvents"], 2),
-                    "Nákupy": int(v["ecommercePurchases"]), "Tržby": round(v["purchaseRevenue"], 2),
+                    "Nákupy": int(v["ecommercePurchases"]), "Tržby": round(v["purchaseRevenue"], 2), "Měna": cur,
                 })
             offset += len(data)
             if not data or offset >= int(res.get("rowCount") or 0):
@@ -475,9 +480,24 @@ def upload_ftp(data: bytes):
     raise RuntimeError(f"FTP upload selhal: {last}")
 
 
+def collect_rates():
+    """Aktuální kurzy ČNB (Kč za 1 jednotku měny) - dashboard s nimi přepočítá „Vše“ na Kč."""
+    r = request_with_retry("GET", "https://www.cnb.cz/cs/financni-trhy/devizovy-trh/kurzy-devizoveho-trhu/kurzy-devizoveho-trhu/denni_kurz.txt")
+    lines = r.content.decode("utf-8", "replace").splitlines()
+    day = lines[0].split(" ")[0] if lines else ""
+    rows = [{"Měna": "CZK", "Kurz": 1, "Datum": day}]
+    for ln in lines[2:]:
+        parts = ln.split("|")
+        if len(parts) == 5:
+            amount, code, rate = parts[2], parts[3], parts[4]
+            rows.append({"Měna": code, "Kurz": round(float(rate.replace(",", ".")) / float(amount), 6), "Datum": day})
+    log(f"Kurzy ČNB ({day}): " + ", ".join(f"{x['Měna']} {x['Kurz']}" for x in rows if x["Měna"] in ("EUR", "PLN", "HUF")))
+    return rows
+
+
 def main():
     sheets, errors = {}, []
-    for name, fn in [("Emailing", collect_smartemailing), ("Sklik", collect_sklik), ("Meta Ads", collect_meta), ("GA4", collect_ga4)]:
+    for name, fn in [("Emailing", collect_smartemailing), ("Sklik", collect_sklik), ("Meta Ads", collect_meta), ("GA4", collect_ga4), ("Kurzy", collect_rates)]:
         try:
             rows = fn()
             if rows is not None:
