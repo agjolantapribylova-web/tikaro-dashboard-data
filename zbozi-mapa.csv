@@ -1,0 +1,5 @@
+# Ruční přiřazení našich produktů k produktům na Zboží.cz.
+# Jeden řádek = artikl (ITEM_ID z feedu) ; adresa produktu na Zboží.cz
+# Stačí doplnit ty, které skript sám nenajde (vypíše je v logu jako „nenalezeno“).
+# Příklad:
+# 520763;https://www.zbozi.cz/vyrobek/enzo-bencini-rapido-di-bencini-1-kg/

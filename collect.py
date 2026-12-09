@@ -334,6 +334,128 @@ def feed_products():
     return out
 
 
+def zbozi_slugs(name):
+    """Odhad adres produktu na Zboží.cz z našeho názvu (Zboží tvoří adresu z názvu bez diakritiky)."""
+    import unicodedata
+    base = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode().lower().replace("&", " a ")
+    out = []
+    for brand in (base, re.sub(r"^ag\b", "ag foods", base)):
+        for w in (brand, re.sub(r"\b1000 ?g\b", "1 kg", brand), re.sub(r"(\d)\s*(g|kg|ml|l|ks)\b", r"\1 \2", brand),
+                  re.sub(r"\b1000 ?ml\b", "1 l", brand)):
+            slug = re.sub(r"[^a-z0-9]+", "-", w).strip("-")
+            if slug and slug not in out:
+                out.append(slug)
+    return out[:6]
+
+
+def zbozi_offers(page):
+    """Nabídky obchodů ze stránky produktu na Zboží.cz → [(obchod, cena)]."""
+    import html as htmlmod
+    offers = []
+    for blk in re.findall(r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>', page, re.S):     # 1) strukturovaná data
+        try:
+            data = json.loads(htmlmod.unescape(blk))
+        except ValueError:
+            continue
+        for d in data if isinstance(data, list) else [data]:
+            off = (d or {}).get("offers") if isinstance(d, dict) else None
+            items = off if isinstance(off, list) else ((off or {}).get("offers") or [off] if isinstance(off, dict) else [])
+            for o in items if isinstance(items, list) else [items]:
+                if isinstance(o, dict) and isinstance(o.get("seller"), dict) and o.get("price") is not None:
+                    offers.append((o["seller"].get("name"), float(str(o["price"]).replace(",", "."))))
+    if offers:
+        return offers
+    for m in re.finditer(r'"(?:shopName|shop_name|shopTitle)"\s*:\s*"([^"]{2,80})"(.{0,600}?)"(?:price|minPrice|priceVat|price_vat)"\s*:\s*"?(\d+(?:\.\d+)?)', page, re.S):   # 2) vložený JSON
+        offers.append((m.group(1), float(m.group(3))))
+    if offers:
+        return offers
+    # 3) z viditelného textu: řádek s názvem obchodu (xxx.cz) a nejbližší cena „123 Kč“
+    text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", page, flags=re.S)
+    lines = [htmlmod.unescape(x).strip() for x in re.sub(r"<[^>]+>", "\n", text).split("\n")]
+    lines = [x for x in lines if x]
+    seen = set()
+    for i, ln in enumerate(lines):
+        m = re.fullmatch(r"([A-Za-z0-9ÁČĎÉĚÍŇÓŘŠŤÚŮÝŽáčďéěíňóřšťúůýž][\w\-ÁČĎÉĚÍŇÓŘŠŤÚŮÝŽáčďéěíňóřšťúůýž]*(?:\.[\w\-]+)*\.(?:cz|sk|com|eu|net|shop|store))", ln)
+        if not m or m.group(1).lower() in seen:
+            continue
+        for nxt in lines[i + 1:i + 10]:
+            pm = re.fullmatch(r"(\d{1,3}(?:[  ]\d{3})*|\d+)(?:,(\d{1,2}))?\s*Kč", nxt)
+            if pm:
+                seen.add(m.group(1).lower())
+                offers.append((m.group(1), float(re.sub(r"\D", "", pm.group(1)) + "." + (pm.group(2) or "0"))))
+                break
+    return offers
+
+
+def zbozi_diag(page):
+    """Krátká diagnostika do logu, když stránka nabídky má, ale skript je nepřečetl."""
+    i = page.lower().find("tikaro")
+    snip = re.sub(r"\s+", " ", page[max(0, i - 250):i + 250]) if i >= 0 else ""
+    return (f"ld+json {len(re.findall('application/ld\\+json', page))}, __NEXT_DATA__ {'ano' if '__NEXT_DATA__' in page else 'ne'}, "
+            f"délka {len(page)}; okolí „Tikaro“: {snip[:500]}")
+
+
+def zbozi_map():
+    """Ručně doplněné adresy: soubor zbozi-mapa.csv v repozitáři, řádky „artikl;adresa na Zboží“."""
+    m = {}
+    if os.path.exists("zbozi-mapa.csv"):
+        for ln in open("zbozi-mapa.csv", encoding="utf-8-sig"):
+            ln = ln.strip()
+            if not ln or ln.startswith("#") or ";" not in ln:
+                continue
+            a, u = [x.strip() for x in ln.split(";", 1)]
+            if a and u.startswith("http"):
+                m[a] = u.split("?")[0]
+    return m
+
+
+def collect_zbozi(prods, today, hist):
+    if (env("ZBOZI_SCRAPE") or "1") == "0":
+        return []
+    manual = zbozi_map()
+    known = {str(r.get("Artikl")): r.get("URL") for r in hist if r.get("Zdroj") == "Zboží" and r.get("URL")}   # adresy nalezené dřív
+    sess, rows, found, missing, diag_done = requests.Session(), [], 0, [], False
+    for p in prods:
+        cands = [manual[p["id"]]] if p["id"] in manual else ([known[p["id"]]] if p["id"] in known else []) + \
+                [f"https://www.zbozi.cz/vyrobek/{s}/" for s in zbozi_slugs(p["name"])]
+        hit = None
+        for url in dict.fromkeys(cands):
+            try:
+                r = sess.get(url, headers=HEUREKA_HEADERS, timeout=30)
+            except Exception:                                     # noqa: BLE001
+                continue
+            time.sleep(1.2)                                       # šetrně
+            if r.status_code in (403, 429):
+                log(f"  Zboží: HTTP {r.status_code} - přístup omezen, končím")
+                PARTIAL_ERRORS.append(f"Zboží.cz: HTTP {r.status_code}")
+                return rows
+            if r.status_code != 200 or "/vyrobek/" not in r.url:
+                continue
+            page = r.text
+            if p["id"] in manual or "tikaro" in page.lower():      # jistota, že jde o náš produkt
+                hit = (r.url, page)
+                break
+        if not hit:
+            missing.append(p)
+            continue
+        offers = [(s_, pr) for s_, pr in zbozi_offers(hit[1]) if s_ and "tikaro" not in s_.lower()]
+        if not offers and not diag_done:
+            log(f"  Zboží diagnostika ({p['name']}): {zbozi_diag(hit[1])}")
+            diag_done = True
+        found += 1
+        best = {}
+        for shop, price in offers:
+            best[shop] = min(price, best.get(shop, price))
+        for shop, price in best.items():
+            rows.append({"Datum": today, "Artikl": p["id"], "Produkt": p["name"], "EAN": p["ean"], "Obchod": shop, "Cena": price,
+                         "URL": hit[0], "Výrobce": p["brand"], "Typ brandu": p["btype"], "Zdroj": "Zboží"})
+    log(f"  Zboží: nalezeno {found}/{len(prods)} produktů, {len(rows)} cen konkurence")
+    if missing:
+        log(f"  Zboží: nenalezeno {len(missing)} – doplň do zbozi-mapa.csv (artikl;adresa), např.: "
+            + "; ".join(f"{m['id']} {m['name']}" for m in missing[:12]) + (" …" if len(missing) > 12 else ""))
+    return rows
+
+
 def heureka_offers(sess, ean):
     """Nabídky na Heurece podle EAN. Vrací (stav, seznam (obchod, cena), url produktu)."""
     import html as htmlmod
@@ -444,6 +566,9 @@ def collect_competitors():
     today = TODAY.isoformat()
     rows = [{"Datum": today, "Artikl": p["id"], "Produkt": p["name"], "EAN": p["ean"], "Obchod": "Tikaro", "Cena": p["price"],
              "URL": p["url"], "Výrobce": p["brand"], "Typ brandu": p["btype"], "Zdroj": "feed"} for p in prods]
+    keep_from = (TODAY - dt.timedelta(days=int(env("PRICE_HISTORY_DAYS") or 182))).isoformat()
+    hist = [r for r in previous_sheet("Konkurence") if keep_from <= str(r.get("Datum")) < today]
+    rows += collect_zbozi(prods, today, hist)
     rows += merchant_benchmarks(prods, today)
     # Heureka - ze serveru blokuje (HTTP 403), proto výchozí vypnuto; zapnout secretem HEUREKA_SCRAPE=1
     sess, stats, blocked, found = requests.Session(), {}, False, 0
@@ -470,8 +595,6 @@ def collect_competitors():
     if stats:
         log(f"  Heureka: produkty s cenami {found}/{len(prods)}; stavy: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
     # historie: předchozí týdny (max. 26) zůstávají, dnešek se přepíše
-    keep_from = (TODAY - dt.timedelta(days=int(env("PRICE_HISTORY_DAYS") or 182))).isoformat()
-    hist = [r for r in previous_sheet("Konkurence") if keep_from <= str(r.get("Datum")) < today]
     log(f"Konkurence: {len(rows)} cen dnes + {len(hist)} z historie" + (" (Heureka blokuje)" if blocked else ""))
     return hist + rows
 
