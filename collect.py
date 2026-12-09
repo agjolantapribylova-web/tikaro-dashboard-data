@@ -376,6 +376,66 @@ def heureka_offers(sess, ean):
     return "ok", offers, url
 
 
+def merchant_benchmarks(prods, today):
+    """Google Merchant Center - srovnávací cena (průměr ostatních obchodů na Googlu) pro naše produkty."""
+    mid = re.sub(r"\D", "", env("MERCHANT_ID") or "")
+    if not mid:
+        log("  Google (Merchant Center): přeskočeno (chybí MERCHANT_ID)")
+        return []
+    if not env("GA4_REFRESH_TOKEN"):
+        log("  Google (Merchant Center): chybí GA4_REFRESH_TOKEN")
+        return []
+    country = (env("MERCHANT_COUNTRY") or "CZ").upper()
+    token = ga4_token(None)
+    hdr = {"Authorization": f"Bearer {token}"}
+    base = "https://merchantapi.googleapis.com"
+    query = ("SELECT offer_id, title, price, benchmark_price, report_country_code "
+             "FROM price_competitiveness_product_view")
+
+    def search():
+        out, page = [], None
+        while True:
+            body = {"query": query, "pageSize": 1000}
+            if page:
+                body["pageToken"] = page
+            r = requests.post(f"{base}/reports/v1/accounts/{mid}/reports:search", json=body, headers=hdr, timeout=60)
+            if r.status_code >= 400:
+                return None, r
+            j = r.json()
+            out += [x.get("priceCompetitivenessProductView") or {} for x in j.get("results", [])]
+            page = j.get("nextPageToken")
+            if not page:
+                return out, r
+
+    res, r = search()
+    if res is None and r.status_code in (401, 403) and "regist" in r.text.lower():
+        # Merchant API chce jednou „zaregistrovat“ projekt Google Cloud k účtu Merchant Center
+        reg = requests.post(f"{base}/accounts/v1/accounts/{mid}/developerRegistration:registerGcp", headers=hdr, timeout=60,
+                            json={"developerEmail": env("MERCHANT_DEV_EMAIL") or ""})
+        log(f"  Google (Merchant Center): registrace projektu → HTTP {reg.status_code} {reg.text[:200] if reg.status_code >= 400 else ''}")
+        res, r = search()
+    if res is None:
+        log(f"  Google (Merchant Center): CHYBA HTTP {r.status_code}: {r.text[:400]}")
+        PARTIAL_ERRORS.append(f"Merchant Center: HTTP {r.status_code}")
+        return []
+    by_id = {p["id"]: p for p in prods}
+    micros = lambda x: float((x or {}).get("amountMicros") or 0) / 1e6
+    rows, matched = [], 0
+    for v in res:
+        if str(v.get("reportCountryCode") or "").upper() != country:
+            continue
+        p = by_id.get(str(v.get("offerId") or ""))
+        bench = micros(v.get("benchmarkPrice"))
+        if not p or bench <= 0:
+            continue
+        matched += 1
+        rows.append({"Datum": today, "Artikl": p["id"], "Produkt": p["name"], "EAN": p["ean"], "Obchod": "Google – průměr konkurence",
+                     "Cena": round(bench, 2), "URL": "https://www.google.com/search?tbm=shop&q=" + requests.utils.quote(p["ean"] or p["name"]),
+                     "Výrobce": p["brand"], "Typ brandu": p["btype"], "Zdroj": "Merchant Center"})
+    log(f"  Google (Merchant Center): srovnávací cena u {matched}/{len(prods)} našich produktů (v reportu {len(res)} produktů)")
+    return rows
+
+
 def collect_competitors():
     if (env("PRICE_MONITOR") or "1") == "0":
         log("Konkurence: vypnuto (PRICE_MONITOR=0)")
@@ -384,9 +444,10 @@ def collect_competitors():
     today = TODAY.isoformat()
     rows = [{"Datum": today, "Artikl": p["id"], "Produkt": p["name"], "EAN": p["ean"], "Obchod": "Tikaro", "Cena": p["price"],
              "URL": p["url"], "Výrobce": p["brand"], "Typ brandu": p["btype"], "Zdroj": "feed"} for p in prods]
-    # Heureka - zkusí se; pokud blokuje, nic se nerozbije, jen se to zapíše do logu
+    rows += merchant_benchmarks(prods, today)
+    # Heureka - ze serveru blokuje (HTTP 403), proto výchozí vypnuto; zapnout secretem HEUREKA_SCRAPE=1
     sess, stats, blocked, found = requests.Session(), {}, False, 0
-    for i, p in enumerate([p for p in prods if p["ean"]]):
+    for i, p in enumerate([p for p in prods if p["ean"]] if env("HEUREKA_SCRAPE") == "1" else []):
         try:
             state, offers, url = heureka_offers(sess, p["ean"])
         except Exception as e:                                    # noqa: BLE001
@@ -406,7 +467,8 @@ def collect_competitors():
                          "URL": url, "Výrobce": p["brand"], "Typ brandu": p["btype"], "Zdroj": "Heureka"})
         found += bool(offers)
         time.sleep(1.5)                                           # šetrně, ať Heureku nezahlcujeme
-    log(f"  Heureka: produkty s cenami {found}/{len(prods)}; stavy: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
+    if stats:
+        log(f"  Heureka: produkty s cenami {found}/{len(prods)}; stavy: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
     # historie: předchozí týdny (max. 26) zůstávají, dnešek se přepíše
     keep_from = (TODAY - dt.timedelta(days=int(env("PRICE_HISTORY_DAYS") or 182))).isoformat()
     hist = [r for r in previous_sheet("Konkurence") if keep_from <= str(r.get("Datum")) < today]
