@@ -38,6 +38,8 @@ jobs:
           GA4_REFRESH_TOKEN: ${{ secrets.GA4_REFRESH_TOKEN }}
           GADS_REPO: ${{ secrets.GADS_REPO }}
           GADS_REPO_TOKEN: ${{ secrets.GADS_REPO_TOKEN }}
+          MERCHANT_ID: ${{ secrets.MERCHANT_ID }}
+          MERCHANT_DEV_EMAIL: ${{ secrets.MERCHANT_DEV_EMAIL }}
           DATA_KEY: ${{ secrets.DATA_KEY }}
           FTP_HOST: ${{ secrets.FTP_HOST }}
           FTP_USER: ${{ secrets.FTP_USER }}
