@@ -179,6 +179,11 @@ def meta_token_info(ver, token):
 
 def meta_account_rows(ver, acc_id, market, token):
     rows = []
+    try:
+        nm = requests.get(f"https://graph.facebook.com/{ver}/{acc_id}", params={"access_token": token, "fields": "name"}, timeout=30).json().get("name")
+    except Exception:                                             # noqa: BLE001
+        nm = None
+    acc_label = f"{nm} ({acc_id.replace('act_', '')})" if nm else acc_id.replace("act_", "")
     for since, until in date_windows(30):                        # po 30 dnech, ať dotaz nevyprší
         url = f"https://graph.facebook.com/{ver}/{acc_id}/insights"
         params = {
@@ -200,6 +205,7 @@ def meta_account_rows(ver, acc_id, market, token):
                     "Konverze": meta_action(d.get("actions"), PURCHASE_TYPES),
                     "Hodnota konverzí": round(meta_action(d.get("action_values"), PURCHASE_TYPES) / 1.21, 2),  # Meta posílá s DPH
                     "Dosah": int(d.get("reach") or 0),
+                    "Účet": acc_label,
                 })
             url = (body.get("paging") or {}).get("next")          # další stránka už obsahuje všechny parametry
             params = None
@@ -301,6 +307,7 @@ def collect_google_ads():
                 "Zobrazení": int(num(d.get("impr"))), "Prokliky": int(num(d.get("clicks"))),
                 "Náklady": round(num(d.get("cost")) * k, 2), "Konverze": round(num(d.get("conv")), 2),
                 "Hodnota konverzí": round(num(d.get("value")) * k, 2),
+                "Účet": f"{data.get('accountName') or 'Google Ads'} ({data.get('account') or ''})",
             })
         log(f"  Google Ads {f['name']}: {len(data.get('rows', []))} řádků, měna {cur}, export {data.get('exported')}")
     if not rows:
@@ -316,12 +323,16 @@ def collect_ga4():
         return None
     token = ga4_token(creds)
     rows = []
+    prop_names = {}
     try:   # pro kontrolu: ke kterým službám GA4 má přihlášený účet přístup (ID služby se nepovažují za tajná)
         summ = requests.get("https://analyticsadmin.googleapis.com/v1beta/accountSummaries", timeout=30,
                             headers={"Authorization": f"Bearer {token}"}, params={"pageSize": 200}).json()
         if "error" in summ:
             log(f"GA4 dostupné služby: nelze zjistit ({summ['error'].get('message', '')[:150]})")
         else:
+            for a in summ.get("accountSummaries", []):
+                for ps in a.get("propertySummaries", []):
+                    prop_names[ps.get("property", "").split("/")[-1]] = ps.get("displayName")
             lst = [f"{ps.get('property', '').split('/')[-1]} „{ps.get('displayName')}“ (účet {a.get('displayName')})"
                    for a in summ.get("accountSummaries", []) for ps in a.get("propertySummaries", [])]
             log("GA4 dostupné služby: " + ("; ".join(lst) or "žádné"))
@@ -356,6 +367,7 @@ def collect_ga4():
                     "Relace": int(v["sessions"]), "Uživatelé": int(v["totalUsers"]), "Noví uživatelé": int(v["newUsers"]),
                     "Zapojené relace": int(v["engagedSessions"]), "Klíčové události": round(v["keyEvents"], 2),
                     "Nákupy": int(v["ecommercePurchases"]), "Tržby": round(v["purchaseRevenue"], 2), "Měna": cur,
+                    "Účet": prop_names.get(prop) or f"GA4 {prop}",
                 })
             offset += len(data)
             if not data or offset >= int(res.get("rowCount") or 0):
@@ -393,6 +405,15 @@ def collect_sklik():
     value_divisor = float(env("SKLIK_VALUE_DIVISOR") or 1)      # hodnotu konverzí vrací už v Kč (ověřeno na datech)
     session = sklik_call("client.loginByToken", token)["session"]
     user = {"session": session}
+    acc_name = env("SKLIK_ACCOUNT_NAME") or ""
+    if not acc_name:
+        try:   # přihlašovací jméno účtu, aby bylo v dashboardu vidět, odkud data jsou
+            info = sklik_call("client.get", user)
+            user["session"] = info.get("session", user["session"])
+            acc_name = (info.get("user") or {}).get("username") or ""
+        except Exception:                                         # noqa: BLE001
+            acc_name = ""
+    acc_name = acc_name or "Sklik"
     cols = ["id", "name", "impressions", "clicks", "totalMoney", "conversions", "conversionValue"]
     data_limit = int(env("SKLIK_DATA_LIMIT") or 5000)            # Sklik: max. počet hodnot (kampaně × dny) na jeden požadavek
     window = 30                                                   # report po 30 dnech
@@ -436,6 +457,7 @@ def collect_sklik():
                         "Náklady": round((st.get("totalMoney") or 0) / divisor, 2),
                         "Konverze": st.get("conversions") or 0,
                         "Hodnota konverzí": round((st.get("conversionValue") or 0) / value_divisor, 2),
+                        "Účet": acc_name,
                     })
             if not items:
                 break
