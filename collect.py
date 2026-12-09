@@ -245,6 +245,15 @@ GA4_METRICS = ["sessions", "totalUsers", "newUsers", "engagedSessions", "keyEven
 
 
 def ga4_token(creds_json):
+    """Přístup do GA4: buď servisní účet (JSON klíč), nebo vlastní Google účet přes refresh token (OAuth)."""
+    rt = env("GA4_REFRESH_TOKEN")
+    if rt:
+        r = requests.post("https://oauth2.googleapis.com/token", timeout=30, data={
+            "grant_type": "refresh_token", "refresh_token": rt,
+            "client_id": env("GA4_CLIENT_ID"), "client_secret": env("GA4_CLIENT_SECRET")})
+        if r.status_code >= 400:
+            raise RuntimeError(f"GA4 přihlášení (refresh token) selhalo: HTTP {r.status_code}: {r.text[:200]}")
+        return r.json()["access_token"]
     from google.oauth2 import service_account
     from google.auth.transport.requests import Request
     info = json.loads(creds_json)
@@ -255,8 +264,8 @@ def ga4_token(creds_json):
 
 def collect_ga4():
     creds, props = env("GA4_CREDENTIALS"), parse_accounts(env("GA4_PROPERTY_IDS"))
-    if not (creds and props):
-        log("GA4: přeskočeno (chybí GA4_CREDENTIALS / GA4_PROPERTY_IDS)")
+    if not ((creds or env("GA4_REFRESH_TOKEN")) and props):
+        log("GA4: přeskočeno (chybí GA4_REFRESH_TOKEN nebo GA4_CREDENTIALS / GA4_PROPERTY_IDS)")
         return None
     token = ga4_token(creds)
     rows = []
