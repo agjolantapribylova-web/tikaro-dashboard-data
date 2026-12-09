@@ -168,7 +168,11 @@ def meta_token_info(ver, token):
         perms = requests.get(f"https://graph.facebook.com/{ver}/me/permissions", params={"access_token": token}, timeout=30).json()
         granted = [x.get("permission") for x in perms.get("data", []) if x.get("status") == "granted"]
         who = me.get("name") or (me.get("error") or {}).get("message", "?")
-        return f"{who}; oprávnění: {', '.join(granted) or 'žádná'}"
+        accs = requests.get(f"https://graph.facebook.com/{ver}/me/adaccounts",
+                            params={"access_token": token, "fields": "account_id,name,business{name}", "limit": 100}, timeout=30).json()
+        seen = [f"{a.get('account_id')} „{a.get('name')}“" + (f" ({(a.get('business') or {}).get('name')})" if a.get('business') else "")
+                for a in accs.get("data", [])]
+        return f"{who}; oprávnění: {', '.join(granted) or 'žádná'}\n    vidí reklamní účty: {'; '.join(seen) or 'žádné'}"
     except Exception as e:                                        # noqa: BLE001
         return f"nepodařilo se ověřit ({e})"
 
