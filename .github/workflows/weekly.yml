@@ -36,6 +36,8 @@ jobs:
           GA4_CLIENT_ID: ${{ secrets.GA4_CLIENT_ID }}
           GA4_CLIENT_SECRET: ${{ secrets.GA4_CLIENT_SECRET }}
           GA4_REFRESH_TOKEN: ${{ secrets.GA4_REFRESH_TOKEN }}
+          GADS_REPO: ${{ secrets.GADS_REPO }}
+          GADS_REPO_TOKEN: ${{ secrets.GADS_REPO_TOKEN }}
           DATA_KEY: ${{ secrets.DATA_KEY }}
           FTP_HOST: ${{ secrets.FTP_HOST }}
           FTP_USER: ${{ secrets.FTP_USER }}
