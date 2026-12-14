@@ -1,6 +1,66 @@
-# Ruční přiřazení našich produktů k produktům na Zboží.cz.
-# Jeden řádek = artikl (ITEM_ID z feedu) ; adresa produktu na Zboží.cz
-# Stačí doplnit ty, které skript sám nenajde (vypíše je v logu jako „nenalezeno“).
-# Příklad:
-# 520763;https://www.zbozi.cz/vyrobek/enzo-bencini-rapido-di-bencini-1-kg/
+# Přiřazení našich produktů k produktům na Zboží.cz: artikl (ITEM_ID z feedu) ; adresa produktu na Zboží.cz
+# Nový produkt přidáš novým řádkem. Řádek s # na začátku se ignoruje.
+
+# Ověřeno: na stránce je nabídka Tikaro.cz se stejným názvem jako v našem feedu
+# ENZO BENCINI Momento di Bencini 1000g
+520762;https://www.zbozi.cz/vyrobek/enzo-bencini-momento-di-bencini-zrnkova-1-kg/
+# ENZO BENCINI Rapido di Bencini 1000g
+520763;https://www.zbozi.cz/vyrobek/enzo-bencini-rapido-di-bencini-zrnkova-1-kg/
+# ENZO BENCINI Forza di Bencini 1000g
+520760;https://www.zbozi.cz/vyrobek/enzo-bencini-forza-di-bencini-zrnkova-1000-g/
+# ENZO BENCINI Dark cao drink 20x32g
+520040;https://www.zbozi.cz/vyrobek/enzo-bencini-cao-drink-dark-horka-cokolada-20x-32-g/
+# AGIBERIA Horký punč Jablko se skořicí 25x20g
+21248;https://www.zbozi.cz/vyrobek/agiberia-horky-punc-jablko-se-skorici-25-x-20-g/
+# AGIBERIA Horký punč Hruška 25x20g
+21255;https://www.zbozi.cz/vyrobek/agiberia-horky-punc-hruska-25x-20-g/
+# AGIBERIA Horký punč kanadská brusinka 25x20g
+21264;https://www.zbozi.cz/vyrobek/agiberia-horky-punc-kanadska-brusinka-25x-20-g/
+# AGIBERIA Horký punč Zázvor a citron 25x20g
+21265;https://www.zbozi.cz/vyrobek/agiberia-horky-punc-zazvor-med-citron-25x-20-g/
+# AGIBERIA Horký punč Švestka 25x20g
+21266;https://www.zbozi.cz/vyrobek/agiberia-horky-punc-svestka-25x-20-g/
+# AGIBERIA Horký punč svařené víno 25x20g
+21267;https://www.zbozi.cz/vyrobek/agiberia-horky-punc-svarene-vino-25x-20-g/
+# AGIBERIA Horký punč Švestka 1000 g
+21196;https://www.zbozi.cz/vyrobek/agiberia-horky-punc-1-kg/?varianta=svestka
+# AGIBERIA Horký punč Hruška 1000 g
+21195;https://www.zbozi.cz/vyrobek/agiberia-horky-punc-1-kg/?varianta=hruska
+# BIOGENA Wellness Bedtime harmony  20x2g
+5800311V;https://www.zbozi.cz/vyrobek/biogena-wellness-bedtime-harmony-20x-2-g/
+# BIOGENA Wellness Boost energy 20x1,8g
+5800313V;https://www.zbozi.cz/vyrobek/biogena-boost-energy-20x-1-8-g/
+# BIOGENA Wellness Brave man 20x2g - DOPRODEJ
+5800316V;https://www.zbozi.cz/vyrobek/biogena-wellness-brave-man-20x-2g/
+# BIOGENA Wellness Bright detox 20x1,6g
+5800312V;https://www.zbozi.cz/vyrobek/biogena-wellness-bright-detox-20x-1-6-g/
+# BIOGENA Majestic Black tea with cocoa (4x10 ks)
+5800343V;https://www.zbozi.cz/vyrobek/biogena-majestic-black-tea-with-cocoa-40-sacku/
+
+# Přiřazeno podle názvu: Tikaro na stránce (mezi zobrazenými nabídkami) není
+# BIOGENA Tea2O Maxi 60ks
+5800200V;https://www.zbozi.cz/vyrobek/biogena-tea2o-maxi-60-sacku/
+# BIOGENA Majestic Tea Hruška & Yerba Maté 20x2,5g
+5800187V;https://www.zbozi.cz/vyrobek/biogena-majestic-tea-hruska-yerba-mate-20-x-2-5-g/
+# BIOGENA BEAUTEA (6X10PCS)
+5800229V;https://www.zbozi.cz/vyrobek/biogena-beautea-60-sacku/
+# BIOGENA Majestic tea maxi (6x10pcs)
+5800227V;https://www.zbozi.cz/vyrobek/biogena-maxi-majestic-tea-60-ks/
+# BIOGENA Majestic Tea Maracuja & Maca 20x2,5 g
+5800196V;https://www.zbozi.cz/vyrobek/biogena-majestic-tea-maracuja-maca-20x-2-5-g/
+# BIOGENA Majestic Tea Pivoňka & Broskev 20x2,5 g
+5800322V;https://www.zbozi.cz/vyrobek/biogena-majestic-ovocny-caj-broskev-pivonka-20x-2-5-g/
+# BIOGENA Magická zima (4x12 ks)
+5800319V;https://www.zbozi.cz/vyrobek/biogena-magicka-zima-vanocni-kazeta-caju-4x-12-sacku/
+# BIOGENA Traditional tea maxi (6x10 pcs)
+5800342V;https://www.zbozi.cz/vyrobek/biogena-traditional-maxi-60x-2-g/
+# BIOGENA Zimní snění (6x10pcs)
+5800329V;https://www.zbozi.cz/vyrobek/biogena-zimni-sneni-6x-10-ks/
+# BIOGENA Majestic tea Jahoda & Tulsi 20x2,4 g
+5800324V;https://www.zbozi.cz/vyrobek/biogena-majestic-tea-jahoda-tulsi-20x-2-4-g/
+# BIOGENA Wellness selection (4x10 ks)
+5800317V;https://www.zbozi.cz/vyrobek/biogena-wellness-selection-maxi-74-g/
+
+# Mimo OPP/OPS (test)
+# CHICORY DREAM Mild 1000g
 24411N;https://www.zbozi.cz/vyrobek/ag-foods-chicory-dream-mild-1-kg/

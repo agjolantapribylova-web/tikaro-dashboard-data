@@ -438,7 +438,8 @@ def zbozi_map():
                 continue
             a, u = [x.strip() for x in ln.split(";", 1)]
             if a and u.startswith("http"):
-                m[a] = u.split("?")[0]
+                base, _, q = u.partition("?")
+                m[a] = base + ("?" + q if q.startswith("varianta=") else "")   # varianta produktu zůstává
     return m
 
 
@@ -952,7 +953,7 @@ def main():
         except Exception as e:                                    # noqa: BLE001
             errors.append(f"{name}: {e}")
             log(f"CHYBA {name}: {e}")
-    out = {"exported": dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), "source": "GitHub Actions", "sheets": sheets}
+    out = {"exported": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "source": "GitHub Actions", "sheets": sheets}
     data = json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     with open(OUT_FILE, "wb") as f:
         f.write(data)
