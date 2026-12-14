@@ -311,7 +311,7 @@ def previous_sheet(name):
         return []
 
 
-def feed_products():
+def feed_products(include_ids=()):
     """Naše produkty z Heureka feedu (jen vybrané typy brandu)."""
     import xml.etree.ElementTree as ET
     url = env("PRICE_FEED_URL") or "https://www.tikaro.cz/xml/cs_zbozi_heureka.xml"
@@ -319,10 +319,11 @@ def feed_products():
     root = ET.fromstring(request_with_retry("GET", url).content)
     out = []
     for it in root.iter("SHOPITEM"):
-        g = lambda tag: (it.findtext(tag) or "").strip()
+        import html as htmlmod
+        g = lambda tag: htmlmod.unescape((it.findtext(tag) or "").strip())
         params = {(p.findtext("PARAM_NAME") or "").strip().lower(): (p.findtext("VAL") or "").strip() for p in it.findall("PARAM")}
         btype = params.get("typ brandu", "")
-        if types and btype.upper() not in types:
+        if types and btype.upper() not in types and (it.findtext("ITEM_ID") or "").strip() not in include_ids:
             continue
         try:
             price = float(g("PRICE_VAT").replace(",", "."))
@@ -330,7 +331,7 @@ def feed_products():
             continue
         out.append({"id": g("ITEM_ID"), "name": g("PRODUCTNAME") or g("PRODUCT"), "ean": g("EAN"), "price": price,
                     "url": g("URL"), "brand": g("MANUFACTURER"), "btype": btype, "category": g("CATEGORYTEXT")})
-    log(f"Feed: {len(out)} produktů s typem brandu {', '.join(sorted(types))}")
+    log(f"Feed: {len(out)} produktů s typem brandu {', '.join(sorted(types))}" + (" + ručně vybrané ze zbozi-mapa.csv" if include_ids else ""))
     return out
 
 
@@ -415,6 +416,7 @@ def collect_zbozi(prods, today, hist):
     manual = zbozi_map()
     known = {str(r.get("Artikl")): r.get("URL") for r in hist if r.get("Zdroj") == "Zboží" and r.get("URL")}   # adresy nalezené dřív
     sess, rows, found, missing, diag_done = requests.Session(), [], 0, [], False
+    codes, no_tikaro = {}, 0
     for p in prods:
         cands = [manual[p["id"]]] if p["id"] in manual else ([known[p["id"]]] if p["id"] in known else []) + \
                 [f"https://www.zbozi.cz/vyrobek/{s}/" for s in zbozi_slugs(p["name"])]
@@ -425,6 +427,7 @@ def collect_zbozi(prods, today, hist):
             except Exception:                                     # noqa: BLE001
                 continue
             time.sleep(1.2)                                       # šetrně
+            codes[r.status_code] = codes.get(r.status_code, 0) + 1
             if r.status_code in (403, 429):
                 log(f"  Zboží: HTTP {r.status_code} - přístup omezen, končím")
                 PARTIAL_ERRORS.append(f"Zboží.cz: HTTP {r.status_code}")
@@ -435,6 +438,7 @@ def collect_zbozi(prods, today, hist):
             if p["id"] in manual or "tikaro" in page.lower():      # jistota, že jde o náš produkt
                 hit = (r.url, page)
                 break
+            no_tikaro += 1
         if not hit:
             missing.append(p)
             continue
@@ -449,7 +453,9 @@ def collect_zbozi(prods, today, hist):
         for shop, price in best.items():
             rows.append({"Datum": today, "Artikl": p["id"], "Produkt": p["name"], "EAN": p["ean"], "Obchod": shop, "Cena": price,
                          "URL": hit[0], "Výrobce": p["brand"], "Typ brandu": p["btype"], "Zdroj": "Zboží"})
-    log(f"  Zboží: nalezeno {found}/{len(prods)} produktů, {len(rows)} cen konkurence")
+    log(f"  Zboží: nalezeno {found}/{len(prods)} produktů, {len(rows)} cen konkurence; odpovědi serveru: "
+        + ", ".join(f"HTTP {k}× {v}" for k, v in sorted(codes.items())) + (f"; stránek bez Tikara {no_tikaro}" if no_tikaro else "")
+        + f"; ručně přiřazeno {sum(1 for p in prods if p['id'] in manual)}")
     if missing:
         log(f"  Zboží: nenalezeno {len(missing)} – doplň do zbozi-mapa.csv (artikl;adresa), např.: "
             + "; ".join(f"{m['id']} {m['name']}" for m in missing[:12]) + (" …" if len(missing) > 12 else ""))
@@ -562,7 +568,7 @@ def collect_competitors():
     if (env("PRICE_MONITOR") or "1") == "0":
         log("Konkurence: vypnuto (PRICE_MONITOR=0)")
         return None
-    prods = feed_products()
+    prods = feed_products(include_ids=set(zbozi_map()))
     today = TODAY.isoformat()
     rows = [{"Datum": today, "Artikl": p["id"], "Produkt": p["name"], "EAN": p["ean"], "Obchod": "Tikaro", "Cena": p["price"],
              "URL": p["url"], "Výrobce": p["brand"], "Typ brandu": p["btype"], "Zdroj": "feed"} for p in prods]
@@ -871,7 +877,15 @@ def cnb_rates():
 
 def collect_rates(quiet=False):
     """Aktuální kurzy ČNB (Kč za 1 jednotku měny) - dashboard s nimi přepočítá „Vše“ na Kč."""
-    r = request_with_retry("GET", "https://www.cnb.cz/cs/financni-trhy/devizovy-trh/kurzy-devizoveho-trhu/kurzy-devizoveho-trhu/denni_kurz.txt")
+    try:
+        r = request_with_retry("GET", "https://www.cnb.cz/cs/financni-trhy/devizovy-trh/kurzy-devizoveho-trhu/kurzy-devizoveho-trhu/denni_kurz.txt")
+    except Exception as e:                                        # noqa: BLE001
+        prev = previous_sheet("Kurzy")                            # ČNB nedostupná → kurzy z minulého týdne
+        if prev:
+            if not quiet:
+                log(f"Kurzy ČNB: nedostupné ({type(e).__name__}), použity kurzy z minulého běhu ({prev[0].get('Datum')})")
+            return prev
+        raise
     lines = r.content.decode("utf-8", "replace").splitlines()
     day = lines[0].split(" ")[0] if lines else ""
     rows = [{"Měna": "CZK", "Kurz": 1, "Datum": day}]
