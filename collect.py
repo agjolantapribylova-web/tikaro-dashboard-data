@@ -349,10 +349,42 @@ def zbozi_slugs(name):
     return out[:6]
 
 
+def zbozi_next_offers(page):
+    """Zboží.cz (Next.js): nabídky jsou v <script id="__NEXT_DATA__"> jako objekty s offerId, price (v haléřích) a shop.name."""
+    m = re.search(r'<script[^>]+id="__NEXT_DATA__"[^>]*>(.*?)</script>', page, re.S)
+    if not m:
+        return []
+    try:
+        data = json.loads(m.group(1))
+    except ValueError:
+        return []
+    found = []
+
+    def walk(o):
+        if isinstance(o, dict):
+            shop = o.get("shop")
+            if "offerId" in o and isinstance(shop, dict) and shop.get("name") and isinstance(o.get("price"), (int, float)):
+                found.append((shop["name"], o["price"] / 100, o.get("productId")))
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+    walk(data)
+    if not found:
+        return []
+    # jen nabídky hlavního produktu stránky (ne „podobné produkty“): produkt, u kterého je Tikaro, jinak nejčastější
+    pids = [pid for n, _, pid in found if "tikaro" in n.lower()] or [pid for _, _, pid in found]
+    main = max(set(pids), key=pids.count)
+    return [(n, pr) for n, pr, pid in found if pid == main]
+
+
 def zbozi_offers(page):
     """Nabídky obchodů ze stránky produktu na Zboží.cz → [(obchod, cena)]."""
     import html as htmlmod
-    offers = []
+    offers = zbozi_next_offers(page)
+    if offers:
+        return offers
     for blk in re.findall(r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>', page, re.S):     # 1) strukturovaná data
         try:
             data = json.loads(htmlmod.unescape(blk))
@@ -419,7 +451,7 @@ def collect_zbozi(prods, today, hist):
     codes, no_tikaro = {}, 0
     for p in prods:
         cands = [manual[p["id"]]] if p["id"] in manual else ([known[p["id"]]] if p["id"] in known else []) + \
-                [f"https://www.zbozi.cz/vyrobek/{s}/" for s in zbozi_slugs(p["name"])]
+                ([f"https://www.zbozi.cz/vyrobek/{s}/" for s in zbozi_slugs(p["name"])] if env("ZBOZI_GUESS") == "1" else [])   # odhad adres se neosvědčil
         hit = None
         for url in dict.fromkeys(cands):
             try:
@@ -880,7 +912,18 @@ def collect_rates(quiet=False):
     try:
         r = request_with_retry("GET", "https://www.cnb.cz/cs/financni-trhy/devizovy-trh/kurzy-devizoveho-trhu/kurzy-devizoveho-trhu/denni_kurz.txt")
     except Exception as e:                                        # noqa: BLE001
-        prev = previous_sheet("Kurzy")                            # ČNB nedostupná → kurzy z minulého týdne
+        try:                                                      # ČNB nedostupná → kurzy ECB
+            j = requests.get("https://api.frankfurter.app/latest", params={"from": "CZK"}, timeout=30).json()
+            rows = [{"Měna": "CZK", "Kurz": 1, "Datum": j.get("date", "")}] + [
+                {"Měna": c, "Kurz": round(1 / v, 6), "Datum": j.get("date", "")} for c, v in (j.get("rates") or {}).items() if v]
+            if len(rows) > 1:
+                if not quiet:
+                    log(f"Kurzy: ČNB nedostupná ({type(e).__name__}), použity kurzy ECB ({j.get('date')}): "
+                        + ", ".join(f"{x['Měna']} {x['Kurz']}" for x in rows if x["Měna"] in ("EUR", "PLN", "HUF")))
+                return rows
+        except Exception:                                         # noqa: BLE001
+            pass
+        prev = previous_sheet("Kurzy")                            # ani ECB → kurzy z minulého týdne
         if prev:
             if not quiet:
                 log(f"Kurzy ČNB: nedostupné ({type(e).__name__}), použity kurzy z minulého běhu ({prev[0].get('Datum')})")
